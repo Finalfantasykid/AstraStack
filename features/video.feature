@@ -163,3 +163,19 @@ Feature: Video
         And I async press "saveButton"
         And I choose output file "avi8_rggb.png" from "saveDialog"
         Then output "avi8_rggb.png" and reference "avi8_rggb.png" should be equal
+
+    Scenario: Stacking a bottom-up uncompressed AVI video
+        # At the time of writing, OpenCV 4.13+ segfaults decoding uncompressed
+        # AVI frames stored bottom-up (a positive height in the bitmap header).
+        # This test helps prevent regressions for those bottom-up encoded AVIs.
+        Given I am on tab "Load"
+        And I async press "openFile"
+        And I choose input file "avi8_bottom_up.avi" from "openDialog"
+        And I wait until active tab is "Align"
+        And I press "alignButton"
+        And I wait until active tab is "Stack"
+        And I press "stackButton"
+        And I wait until active tab is "Process"
+        And I async press "saveButton"
+        And I choose output file "avi8_bottom_up.png" from "saveDialog"
+        Then output "avi8_bottom_up.png" and reference "avi8_bottom_up.png" should be equal
