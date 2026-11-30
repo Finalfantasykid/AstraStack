@@ -13,10 +13,12 @@ import numpy as np
 from Constants import AUTO, OFF, UNSPECIFIED, DemosaicAlgorithm, DemosaicParams, MosaicPattern
 from FrameSource import CameraRawSource, FrameSource, ImageSequenceSource, OpenCVDemosaicSource, VideoSource
 from tests.inputs import (
+    AVI8_PAL8,
     AVI8_RGGB,
     DNG16_RGGB_SEQUENCE,
     DNG16_RGGB_SEQUENCE_DIMENSIONS,
     DROPPED_FRAMES_AVI,
+    DROPPED_FRAMES_AVI_FRAME_COUNT,
     FITS16_RGGB_SEQUENCE,
     FITS16_RGGB_SEQUENCE_DIMENSIONS,
     JPG8,
@@ -125,13 +127,14 @@ class TestVideoSource(unittest.TestCase):
     def test_frameCount_is_counted_once(self) -> None:
         """The frames are counted once, the first time the count is needed."""
         source = VideoSource(MP4_YUV8)
-        assert source.times is None
+        assert source.timestamps is None
         # Reading just the first frame does not trigger a full read. This
         # behavior is what makes thumbnail generation quick.
         source.readStored(0)
-        assert source.times is None
+        assert source.timestamps is None
 
         assert source.frameCount() == MP4_YUV8_FRAME_COUNT
+        source.close()
         source.path = "missing.avi"
         assert source.frameCount() == MP4_YUV8_FRAME_COUNT
 
@@ -152,22 +155,22 @@ class TestVideoSource(unittest.TestCase):
         assert source.readStored(MP4_YUV8_FRAME_COUNT) is None
         assert VideoSource(MP4_YUV8).readStored(MP4_YUV8_FRAME_COUNT) is None
 
-    def test_pickles_without_capture(self) -> None:
-        """An open source pickles as its path and frame times, and the copy reads the same frames in any order."""
+    def test_pickles_without_container(self) -> None:
+        """An open source pickles as its path and timestamps, and the copy reads the same frames in any order."""
         source = VideoSource(MP4_YUV8)
         sequential = [source.readStored(index) for index in range(source.frameCount())]
-        times = source.times
+        timestamps = source.timestamps
 
         source = pickle.loads(pickle.dumps(source))
 
         assert source.path == MP4_YUV8
-        assert source.times == times
-        assert source._capture is None
+        assert source.timestamps == timestamps
+        assert source.container is None
         for index in [2, 0, 5, 5, 3, 1, 4]:
             assert np.array_equal(source.readStored(index), sequential[index])
 
     @ddt.data(
-        # The first read is frame 1, which used to read frame 0.
+        # The first read is frame 1.
         {"order": [1, 2, 3]},
         # The same frame twice, then back to the start.
         {"order": [1, 1, 0]},
@@ -176,11 +179,7 @@ class TestVideoSource(unittest.TestCase):
     )
     @ddt.unpack
     def test_fresh_copy_reads_by_index(self, order: list[int]) -> None:
-        """A copy that hasn't read anything yet still reads the frames asked for, starting with any frame.
-
-        A fresh capture reports a time of 0 before its first read, which used to look like frame 0
-        had just been read, so asking for frame 1 read frame 0 instead.
-        """
+        """A copy that hasn't read anything yet still reads the frames asked for, starting with any frame."""
         expectedFrames = self._decodeFrames(MP4_YUV8)
         source = VideoSource(MP4_YUV8)
         source.frameCount()
@@ -189,16 +188,9 @@ class TestVideoSource(unittest.TestCase):
         for index in order:
             assert np.array_equal(source.readStored(index), expectedFrames[index]), index
 
-    def test_dropped_frames_avi_is_missing_frames(self) -> None:
-        """Make sure the dropped frames test video has gaps.
-
-        Other tests rely on this video having missing frames.
-        """
-        capture = cv2.VideoCapture(DROPPED_FRAMES_AVI)
-        headerCount = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-        capture.release()
-        source = VideoSource(DROPPED_FRAMES_AVI)
-        assert headerCount > source.frameCount()
+    def test_frameCount_skips_dropped_frames(self) -> None:
+        """Frames missing from the container aren't counted, whatever its header says."""
+        assert VideoSource(DROPPED_FRAMES_AVI).frameCount() == DROPPED_FRAMES_AVI_FRAME_COUNT
 
     @ddt.data(
         # Frames missing from the container, every frame a keyframe.
@@ -207,13 +199,15 @@ class TestVideoSource(unittest.TestCase):
         {"path": MP4_YUV8},
         # Several keyframes, so seeks must decode forward from an earlier one.
         {"path": MP4_YUV8_LONG_GOP},
+        # The palette is only in the first packet, so frames read after a seek must still get it.
+        {"path": AVI8_PAL8},
     )
     @ddt.unpack
     def test_reads_correct_frame_however_reached(self, path: str) -> None:
         """A video always fetches the correct frame no matter where we start.
 
-        OpenCV doesn't always land on the frame it seeks to, but our VideoSource wraps OpenCV
-        and is designed to work around OpenCV's limitations.
+        Seeking doesn't always land on the frame asked for, so VideoSource seeks to an earlier
+        keyframe and decodes forward from it.
 
         Check that it works by seeking to many points in the video and doing many
         different lengths of sequential reads. This hopefully simulates both a user
