@@ -450,7 +450,7 @@ def calculateDiff(ref, mov, xFactor, yFactor, M, i):
 
     # Modified Means Squared Difference
     try:
-        diff = 1 - np.sum((cv2.absdiff(mov.astype(np.float32), ref.astype(np.float32))) ** 2)/(h*w)
+        diff = 1 - np.float64(np.sum((cv2.absdiff(mov.astype(np.float32), ref.astype(np.float32))) ** 2))/(h*w)
     except:
         diff = 0
     return diff
