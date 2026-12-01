@@ -25,8 +25,9 @@ MP4_YUV8_FRAME_COUNT = 60
 MP4_YUV8_DIMENSIONS = (640, 480)
 # MP4_YUV8 re-encoded as H.264 with a keyframe every 12 frames, and B-frames in between.
 MP4_YUV8_LONG_GOP = str(INPUTS_DIR / "jupiter_long_gop.mp4")
-# A video whose header counts 30 frames at 20 fps, but some of the frames are missing.
+# A video whose header counts 30 frames at 20 fps, but 2 of the frames are missing.
 DROPPED_FRAMES_AVI = str(INPUTS_DIR / "dropped_frames.avi")
+DROPPED_FRAMES_AVI_FRAME_COUNT = 28
 # 16-bit FITS images of an RGGB Bayer mosaic, in frame order.
 FITS16_RGGB_SEQUENCE = [str(path) for path in sorted((INPUTS_DIR / "fits16_rggb_sequence").glob("rggb_*.fits"))]
 # The (width, height) of FITS16_RGGB_SEQUENCE's frames.
@@ -39,5 +40,9 @@ DNG16_RGGB_SEQUENCE = [str(path) for path in sorted((INPUTS_DIR / "dng16_rggb_se
 DNG16_RGGB_SEQUENCE_DIMENSIONS = (800, 600)
 # An 8-bit video of an RGGB Bayer mosaic.
 AVI8_RGGB = str(INPUTS_DIR / "avi8_rggb.avi")
+# Palette video. I'm really not sure that any cameras or capture programs
+# actually generate palette video, but it's something we used to support so
+# let's make sure not to regress.
+AVI8_PAL8 = str(INPUTS_DIR / "avi8_pal8.avi")
 # A text file, which is neither an image nor a video.
 NOT_MEDIA = str(INPUTS_DIR / "not_an_image.txt")

@@ -3,10 +3,11 @@ from lazy import lazy
 cv2 = lazy("cv2")
 np = lazy("numpy")
 rawpy = lazy("rawpy")
-import bisect
+av = lazy("av")
 import dataclasses
 import os
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from functools import cached_property
 from typing import NamedTuple, override
 from natsort import natsorted, ns
@@ -303,15 +304,16 @@ class OpenCVDemosaicSource(FrameSource):
 
     @abstractmethod
     def readStored(self, index: int) -> np.ndarray | None:
-        """Reads one frame as stored.
+        """Reads one frame as stored or very minimally decoded (NOT demosaiced).
 
         Args:
             index: The frame's index.
 
         Returns:
-            The frame in BGR order, or with a single channel for gray or Bayer mosaic frames,
-            at its stored depth (uint8 or uint16); or None if the source has no readable frame
-            at index.
+            The frame in BGR order, or a single channel for gray or Bayer mosaic frames.
+            Dtype is either uint8 or uint16, whichever is more like the original. None if
+            the source has no readable frame at index. The array may share memory with the
+            source's own cache, so copy it before modifying it.
         """
 
     @cached_property
@@ -697,12 +699,21 @@ class CameraRawSource(FrameSource):
         return cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
 
 class VideoSource(OpenCVDemosaicSource):
-    """A video file read with cv2.VideoCapture.
+    """A video file decoded with PyAV."""
 
-    Frame indexes always represent unique frames in the data stream, and that's
-    all consumers should care about. Under the hood, we map each unique frame
-    to their time and later use that time for seeking to the frame.
-    """
+    # The frames' sorted presentation timestamps. Cached by frameTimestamps.
+    # Units are the video stream's time base (stream.time_base).
+    timestamps: list[int] | None = None
+
+    # The average number of frames from one keyframe to the next. Cached by frameTimestamps.
+    keyframeInterval: float | None = None
+
+    # The open container and all decoding state. Do NOT pickle these.
+    container: av.container.InputContainer | None = None
+    stream: av.VideoStream | None = None
+    decoder: Iterator[av.VideoFrame] | None = None
+    lastIndex: int | None = None
+    lastFrame: av.VideoFrame | None = None
 
     def __init__(self, path: str) -> None:
         """Initializes the source.
@@ -711,147 +722,195 @@ class VideoSource(OpenCVDemosaicSource):
             path: The video file.
         """
         self.path = path
-        self.times: list[float] | None = None
-        self._capture: cv2.VideoCapture | None = None
-        self.nextPosition: int | None = 0
 
     def __getstate__(self) -> dict[str, object]:
-        """Pickles everything but the open capture, so each process opens its own file descriptor."""
+        """Pickles everything but the open container and the decoding state in it, so each process opens its own."""
         state = super().__getstate__()
-        del state["_capture"]
+        for key in ("container", "stream", "decoder", "lastIndex", "lastFrame"):
+            state.pop(key, None)
         return state
-
-    def __setstate__(self, state: dict[str, object]) -> None:
-        """Restores a pickled source, which opens its capture when first read."""
-        self.__dict__.update(state)
-        self._capture = None
-        self.nextPosition = 0
 
     @staticmethod
     @override
     def canOpen(path: str | list[str]) -> bool:
-        """Accepts a single file OpenCV opens and reads at least two frames from.
+        """Accepts file if PyAV can demux at least two video frames.
 
         One-frame videos are rejected, and left to other FrameSource implementations to handle.
         """
         if(not isinstance(path, str)):
             return False
-        capture = cv2.VideoCapture(path)
         try:
-            return capture.isOpened() and capture.read()[0] and capture.grab()
-        finally:
-            capture.release()
+            with av.open(path) as container:
+                stream = container.streams.video[0]
+                # Ignore empty packets (such as the last one) for the purposes of counting frames.
+                frames = (packet for packet in container.demux(stream) if packet.size > 0)
+                # Raises StopIteration, caught below, for videos with fewer than two frames.
+                next(frames)
+                next(frames)
+                return True
+        except Exception:
+            return False
 
     @override
     def filePaths(self) -> list[str]:
         return [self.path]
 
-    @property
-    def capture(self) -> cv2.VideoCapture:
-        """The capture, opened at the first frame if it isn't open."""
-        if(self._capture is None):
-            self._capture = cv2.VideoCapture(self.path)
-            self.nextPosition = 0
-        return self._capture
+    def openContainer(self) -> None:
+        """Opens the video, if needed."""
+        if(self.container is not None):
+            return
+        self.container = av.open(self.path)
+        self.stream = self.container.streams.video[0]
+        # Decode several frames in parallel. The default, slice threading, splits each frame into its slices, but most
+        # videos have only one slice per frame.
+        self.stream.thread_type = "AUTO"
+        codec = self.stream.codec_context
+        if(codec.format is not None and codec.format.name == "pal8"):
+            # Demuxers like AVI's attach the palette only to the first packet, which the decoder must see before a seek.
+            next(self.container.decode(self.stream), None)
+            self.container.seek(0, stream=self.stream, backward=True)
+        self.decoder = None
+        self.lastIndex = None
+        self.lastFrame = None
 
-    def _frameTimes(self) -> list[float]:
-        """Returns the cached times of the frames.
-
-        The times are read by grabbing every frame sequentially the first time.
+    def frameTimestamps(self) -> list[int]:
+        """Returns the frames' presentation timestamps, read from the packets the first time with keyframeInterval.
 
         Returns:
-            The frame times in milliseconds, in frame order.
+            The sorted timestamps, in the stream's time base.
         """
-        if(self.times is None):
-            capture = cv2.VideoCapture(self.path)
-            try:
-                times = []
-                while(capture.grab()):
-                    times.append(capture.get(cv2.CAP_PROP_POS_MSEC))
-                self.times = times
-            finally:
-                capture.release()
-        return self.times
+        if(self.timestamps is None):
+            self.openContainer()
+            timestamps = set()
+            keyframes = 0
+            for packet in self.container.demux(self.stream):
+                timestamp = packet.pts
+                if(timestamp is not None and packet.size > 0):
+                    timestamps.add(timestamp)
+                    keyframes += packet.is_keyframe
+            self.decoder = None
+            self.timestamps = sorted(timestamps)
+            self.keyframeInterval = len(timestamps)/max(keyframes, 1)
+        return self.timestamps
 
     @override
     def frameCount(self) -> int:
-        """The count comes from grabbing every frame, since CAP_PROP_FRAME_COUNT is only the container's estimate."""
-        return len(self._frameTimes())
+        """The count is the number of distinct timestamps among the video's packets."""
+        return len(self.frameTimestamps())
 
-    def _seekBefore(self, index: int) -> None:
-        """Seeks to the frame, or to an earlier frame that reading forward reaches it from.
+    @staticmethod
+    def frameToImage(videoFrame: av.VideoFrame) -> np.ndarray:
+        """Converts a PyAV frame to an image that our pipeline accepts.
 
-        Usage: To find your desired frame at `index`, run _seekBefore() then sequentially
-        read frames until `self.nextPosition == index + 1`.
-
-        A naive approach that simply seeks to the time given by the index is NOT
-        guaranteed to make OpenCV return the expected frame.  Often, a seek + read() will
-        give you 2, 3 or even more frames into the future depending on how many missing
-        frames there are inside the file container. This is likely some combination of
-        file corruption and OpenCV bug.
-
-        Args:
-            index: The frame's index.
+        Returns:
+            The frame as BGR, or as a single channel for gray frames and Bayer mosaics.
         """
-        times = self._frameTimes()
-        start = index
-        back = 1
-        while(True):
-            self.capture.set(cv2.CAP_PROP_POS_MSEC, times[start])
-            if(self.capture.grab()):
-                time: float = self.capture.get(cv2.CAP_PROP_POS_MSEC)
-                landed: int = bisect.bisect_left(times, time)
-                if(landed <= index):
-                    self.nextPosition = landed + 1
-                    return
-            if(start == 0):
+        if(videoFrame.format.name.startswith("bayer_")):
+            # Kept as stored, so it is demosaiced by our own algorithms rather than PyAV's.
+            outputFormat = videoFrame.format.name
+        else:
+            isDeep = videoFrame.format.components[0].bits > 8
+            isGray = videoFrame.format.name.startswith("gray")
+            if(isGray):
+                # Kept as a single channel.
+                outputFormat = "gray16le" if isDeep else "gray"
+            else:
+                # Everything else (RGB, YUV, palette) is converted to BGR.
+                outputFormat = "bgr48le" if isDeep else "bgr24"
+        return videoFrame.to_ndarray(format=outputFormat)
+
+    def _decodeFrame(self, index: int) -> av.VideoFrame | None:
+        """Decodes the requested frame, decoding as few other frames as possible along the way.
+
+        For a given frame index, we are faced with a decision: decode forward from where
+        we left off, OR seek first then decode forward. Choose wrong, and we end up
+        decoding potentially way more frames than needed.
+
+        Returns:
+            The decoded frame, or None if the video has no frame at index or it couldn't be decoded.
+        """
+        timestamps = self.frameTimestamps()
+        if(index >= len(timestamps)):
+            return None
+        self.openContainer()
+        if(self.lastFrame is not None and index == self.lastIndex):
+            # The frame was the last one read.
+            return self.lastFrame
+        targetPts = timestamps[index]
+        if(self._shouldSeek(index)):
+            self.container.seek(targetPts, stream=self.stream, backward=True)
+            self.decoder = self.container.decode(self.stream)
+        return self._decodeForwardTo(index=index)
+
+    def _shouldSeek(self, index: int) -> bool:
+        """Returns whether seeking to a frame is quicker than decoding forward to it from the last frame read.
+
+        Returns:
+            True if seeking first would likely result in decoding fewer frames.
+        """
+        if(self.decoder is None or self.lastIndex is None):
+            # There's no decoding state; this is most likely the first read.
+            return True
+        # Whether the frame is more than about half a keyframe interval ahead, where seeking is quicker.
+        isFarAhead = index - self.lastIndex > (self.keyframeInterval + 1)/2
+        # Always seek if we need to rewind.
+        return index < self.lastIndex or isFarAhead
+
+    def _decodeForwardTo(self, index: int) -> av.VideoFrame | None:
+        """Decodes forward to a frame, keeping it as the last frame read.
+
+        If the frame can't be decoded, the decoder is dropped so that the next read seeks.
+
+        Returns:
+            The decoded frame, or None if it couldn't be decoded or the video ended before it.
+        """
+        self.lastFrame = None
+        self.lastIndex = None
+        targetPts = self.frameTimestamps()[index]
+        for videoFrame in self.decoder:
+            if(videoFrame.pts is None or videoFrame.pts < targetPts):
+                continue
+            if(videoFrame.pts > targetPts):
+                # The target frame couldn't be decoded, and the decoder has gone past it.
                 break
-            start = max(0, index - back)
-            back *= 2
-        # We gave up on rewinding, so just close the capture. Callers will start searching from frame 0.
-        self.close()
+            self.lastFrame = videoFrame
+            self.lastIndex = index
+            return videoFrame
+        self.decoder = None
+        return None
 
     @override
     def readStored(self, index: int) -> np.ndarray | None:
-        # Skip seeking when the next frame is already what you want.
-        # This improves performance drastically.
-        shouldSeek = index != self.nextPosition
-        if(shouldSeek):
-            # Don't seek to some far off place beyond the end of the frame.
-            if(index >= len(self._frameTimes())):
-                return None
-            self._seekBefore(index)
-            if(self.nextPosition == index + 1):
-                return self._retrieve()
-        # Read forward to the desired frame.
-        while(self.capture.grab()):
-            currentPosition = self.nextPosition
-            self.nextPosition += 1
-            if(currentPosition == index):
-                return self._retrieve()
-        self.nextPosition = None
-        return None
+        """Read the exact frame requested and return it, performing only minimal decoding.
 
-    def _retrieve(self) -> np.ndarray | None:
-        """Decodes the frame the capture last grabbed.
-
-        Returns:
-            The frame, or None if it can't be decoded.
+        Many video formats actually store YUV, but the readStored contract is to return
+        BGR, so we must at least do *some* processing. Bayer video is always preserved as
+        a mosaic.
         """
-        success, image = self.capture.retrieve()
-        if(not success):
-            self.nextPosition = None
+        if(index == 0 and self.timestamps is None):
+            # Decoded in a container of its own, without reading every packet's timestamp, so thumbnails are quick.
+            with av.open(self.path) as container:
+                videoFrame = next(container.decode(video=0), None)
+        else:
+            videoFrame = self._decodeFrame(index)
+        if(videoFrame is None):
+            # No frame found or decoding failed at the desired index.
             return None
-        return image
+        return VideoSource.frameToImage(videoFrame)
 
     @override
     def frameSize(self) -> tuple[int, int]:
-        return (int(self.capture.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.capture.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        self.openContainer()
+        codec = self.stream.codec_context
+        return (codec.width, codec.height)
 
     @override
     def close(self) -> None:
         super().close()
-        if(self._capture is not None):
-            self._capture.release()
-            self._capture = None
-            self.nextPosition = 0
+        if(self.container is not None):
+            self.container.close()
+        self.container = None
+        self.stream = None
+        self.decoder = None
+        self.lastIndex = None
+        self.lastFrame = None
