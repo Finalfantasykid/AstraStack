@@ -3,3 +3,4 @@ behave
 pytest==9.2.0
 ruff==0.17.6
 ddt==1.7.2
+ty==0.0.98

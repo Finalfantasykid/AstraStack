@@ -53,7 +53,7 @@ class LazyProcessPool:
             raise RuntimeError("Only the main process can submit jobs to a pool")
         with self._lock:
             if(self._pool is None):
-                size = self._size() if callable(self._size) else self._size
+                size = self._size if isinstance(self._size, int) else self._size()
                 self._pool = ProcessPoolExecutor(size, mp_context=PROCESS_CONTEXT)
             return self._pool.submit(fn, *args, **kwargs)
 

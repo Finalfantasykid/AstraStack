@@ -230,8 +230,8 @@ def setCombo(context, value, combo):
     
 @given(u'I set point "{var}" to "{point}"')
 def setPoint(context, var, point):
-    point = point.split(",")
-    point = [int(x) for x in point]
+    x, y = point.split(",")
+    point = (int(x), int(y))
     assert (var == "driftP1" or var == "driftP2" or
             var == "areaOfInterestP1" or var == "areaOfInterestP2"), f"'{var}' is not a valid variable"
     def update1():

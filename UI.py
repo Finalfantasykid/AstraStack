@@ -1,10 +1,20 @@
+from __future__ import annotations
+from typing import TYPE_CHECKING
 from lazy import lazy
-cv2 = lazy("cv2")
-np = lazy("numpy")
-pystackreg = lazy("pystackreg")
-webbrowser = lazy("webbrowser")
-psutil = lazy("psutil")
-json = lazy("json")
+if TYPE_CHECKING:
+    import cv2
+    import numpy as np
+    import pystackreg
+    import webbrowser
+    import psutil
+    import json
+else:
+    cv2 = lazy("cv2")
+    np = lazy("numpy")
+    pystackreg = lazy("pystackreg")
+    webbrowser = lazy("webbrowser")
+    psutil = lazy("psutil")
+    json = lazy("json")
 import subprocess, os, sys
 import math
 import time
@@ -48,6 +58,14 @@ class UI:
     # The options of each demosaic drop-down, in order
     MOSAIC_PATTERN_OPTIONS = (AUTO, OFF, *MosaicPattern)
     DEMOSAIC_ALGORITHM_OPTIONS = (AUTO, *DemosaicAlgorithm)
+
+    # These are None until the user gets to the step that sets them.
+    video: Video | None
+    align: Align | None
+    stack: Stack | None
+    process: Process | None
+    mousePosition: tuple[int, int] | None
+    reference: np.ndarray | None
     
     def __init__(self) -> None:
         self.preferences = Preferences()
@@ -154,8 +172,8 @@ class UI:
 
         self.disableScroll()
         
-        self.cpus.set_upper(min(61, os.cpu_count())) # 61 is the maximum that Windows allows
-        self.cpus.set_value(min(61, math.ceil(self.preferences.get("cpus", os.cpu_count()/2))))
+        self.cpus.set_upper(min(61, os.cpu_count() or 1)) # 61 is the maximum that Windows allows
+        self.cpus.set_value(min(61, math.ceil(self.preferences.get("cpus", (os.cpu_count() or 1)/2))))
 
         self.processThread = None
         
@@ -181,10 +199,10 @@ class UI:
         
         g.limit = 0
         
-        g.sharpen = [None]*5
-        g.radius  = [None]*5
-        g.denoise = [None]*5
-        g.level   = [None]*5
+        g.sharpen = [0.0]*5
+        g.radius  = [0.0]*5
+        g.denoise = [0.0]*5
+        g.level   = [False]*5
         
         g.stretchFunction = Process.STRETCH_NONE
 
@@ -342,7 +360,7 @@ class UI:
         def callUrl():
             import ssl
             import urllib.request
-            ssl._create_default_https_context = ssl._create_unverified_context
+            ssl._create_default_https_context = ssl._create_unverified_context  # ty: ignore[invalid-assignment]
             try:
                 if(not g.TESTING):
                     contents = urllib.request.urlopen("https://api.github.com/repos/Finalfantasykid/AstraStack/releases/latest").read()
@@ -525,6 +543,7 @@ class UI:
         Returns:
             The file's name, or the first and last file names of an image sequence.
         """
+        assert g.source is not None
         paths = g.source.filePaths()
         if(len(paths) > 1):
             return os.path.basename(paths[0]) + " ... " + os.path.basename(paths[-1])
@@ -536,6 +555,7 @@ class UI:
         self.saveDialog.set_current_folder(os.path.expanduser(UI.HOME_DIR))
         if(self.saveDialog.get_current_name() == ""):
             # Set default file to save if empty
+            assert g.source is not None
             paths = g.source.filePaths()
             if(len(paths) > 1):
                 self.saveDialog.set_current_name(Path(paths[0]).stem + "_" + Path(paths[-1]).stem + ".png")
@@ -549,6 +569,7 @@ class UI:
                     while(self.processThread != None and self.processThread.is_alive()):
                         time.sleep(0.1) # Make sure the file isn't still being processed
                     bitDepth = self.bitDepth.get_active_text()
+                    assert self.process is not None
                     if(bitDepth == "8-bit"):
                         cv2.imwrite(fileName, cv2.cvtColor(np.around(self.process.finalImage*255).astype('uint8'), cv2.COLOR_RGB2BGR))
                     elif(bitDepth == "16-bit"):
@@ -565,6 +586,7 @@ class UI:
     def finishedVideo(self) -> None:
         """Handler for when the frames finish loading; prepares and moves on to the Align tab."""
         def update():
+            assert self.video is not None
             self.tabs.next_page()
            
             self.frameScale.set_sensitive(True)
@@ -735,6 +757,7 @@ class UI:
             self.frameSlider.set_lower(0)
             self.frameSlider.set_upper(max(0,len(self.stack.tmats)-1))
             self.frameSlider.set_value(0)
+            assert self.video is not None
             if(len(self.video.frames) > 0):
                 self.frameScale.show()
             self.updateImage(None, page_num)
@@ -777,8 +800,8 @@ class UI:
             # Center of Gravity
             if(g.driftType == Align.DRIFT_GRAVITY):
                 (cx, cy) = centerOfMass(cv2.cvtColor(img, cv2.COLOR_RGB2GRAY))
-                C = np.float32([[1, 0, int(width/2) - int(cx)], 
-                                [0, 1, int(height/2) - int(cy)]])
+                C = np.array([[1, 0, int(width/2) - int(cx)],
+                                [0, 1, int(height/2) - int(cy)]], dtype=np.float32)
 
                 img = cv2.warpAffine(img, C, (width, height), flags=cv2.INTER_NEAREST)
             # Frame Deltas
@@ -788,8 +811,8 @@ class UI:
                     if((i > videoIndex and i <= int(g.reference)) or
                        (i > int(g.reference) and i <= videoIndex)):
                         C = C.dot(M)
-                C = np.float32([[1, 0, C[0][2]], 
-                                [0, 1, C[1][2]]])
+                C = np.array([[1, 0, C[0][2]],
+                                [0, 1, C[1][2]]], dtype=np.float32)
                 if(int(g.reference) > videoIndex):
                     C[0][2] = -C[0][2]
                     C[1][2] = -C[1][2]
@@ -811,6 +834,7 @@ class UI:
                 ref = (self.stack.refBG*255).astype(np.uint8)
             else:
                 ref = None
+            assert self.align is not None
             img = transform(img, ref, M, self.align.minX, self.align.maxX, self.align.minY, self.align.maxY, g)
             img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
             
@@ -902,6 +926,7 @@ class UI:
         
     # Updates the Quality Graph of the aligned images    
     def updateQualityImage(self):
+        assert self.stack is not None
         data = []
         if(g.frameSortMethod == Stack.SORT_DIFF):
             data = self.stack.tmats[:,2]
@@ -928,15 +953,15 @@ class UI:
             cv2.line(qualityImage, (math.floor((width-1)*framePercent) + padding, padding), (math.floor((width-1)*framePercent)+padding, 100+padding), (163,163,163), lineType=cv2.LINE_AA)
             
             # Create data points
-            data = np.float32(data)
+            data = np.array(data, dtype=np.float32)
             smoothen = math.ceil(lenData*0.01)
             data = np.pad(data, (smoothen//2, smoothen-smoothen//2), 'reflect')
             data = np.cumsum(data[smoothen:] - data[:-smoothen])
             cv2.normalize(data, data, 0, 99, cv2.NORM_MINMAX)
             data.sort()
-            data = np.int32(np.around(np.flip(99 - data)))
+            data = np.around(np.flip(99 - data)).astype(np.int32)
             
-            pts = np.int32(np.column_stack((bins/((lenData-1)/(width-1)) + padding,data+padding)))
+            pts = np.column_stack((bins/((lenData-1)/(width-1)) + padding,data+padding)).astype(np.int32)
 
             # Make sure there are no duplicate x-coordinates, and then the y-coordinates
             last = pts[-1]
@@ -996,7 +1021,7 @@ class UI:
             psf[int(sz/2)][int(sz/2)] = 1
         
         psf = cv2.normalize(psf, psf, alpha=0, beta=1, norm_type=cv2.NORM_MINMAX)    
-        psf = np.uint8(psf*255)
+        psf = (psf*255).astype(np.uint8)
         
         psf = cv2.cvtColor(psf, cv2.COLOR_GRAY2RGB)
         
@@ -1012,12 +1037,13 @@ class UI:
         bins = np.arange(256).reshape(256, 1)
         
         color = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+        assert self.process is not None
         for i, col in enumerate(color):
             hist = np.log(cv2.calcHist([np.around(self.process.finalImage*255).astype('uint8')],[i],None,[256],[0,256]) + 1)
             cv2.normalize(hist, hist, 0, 99, cv2.NORM_MINMAX)
             hist = 99 - hist
-            hist = np.int32(np.around(hist))
-            pts = np.int32(np.column_stack(((bins/(256/width))+padding,hist+padding)))
+            hist = np.around(hist).astype(np.int32)
+            pts = np.column_stack(((bins/(256/width))+padding,hist+padding)).astype(np.int32)
             cv2.polylines(histImage, [pts], False, col, lineType=cv2.LINE_AA)
             
         histImage = histImage[padding:-padding,padding:-padding]
@@ -1028,6 +1054,7 @@ class UI:
     # Sets the reference frame to the current visible frame
     def setReference(self, *args: object) -> None:
         g.reference = str(int(self.frameSlider.get_value()))
+        assert self.video is not None
         self.reference = self.video.getFrame(self.video.frames[int(g.reference)])
         self.builder.get_object("referenceLabel").set_text(g.reference)
         self.builder.get_object("alignButton").set_sensitive(True)
@@ -1055,6 +1082,7 @@ class UI:
             # Reference is outside of the range, fix it
             g.reference = str(int(g.startFrame))
             self.builder.get_object("referenceLabel").set_text(g.reference)
+            assert self.video is not None
             self.reference = self.video.getFrame(self.video.frames[int(g.reference)])
         self.fixFrameSliderBug()
         if(self.tabs.get_current_page() == UI.ALIGN_TAB):
@@ -1070,6 +1098,7 @@ class UI:
             # Reference is outside of the range, fix it
             g.reference = str(int(g.endFrame))
             self.builder.get_object("referenceLabel").set_text(g.reference)
+            assert self.video is not None
             self.reference = self.video.getFrame(self.video.frames[int(g.reference)])
         self.fixFrameSliderBug()
         if(self.tabs.get_current_page() == UI.ALIGN_TAB):
@@ -1118,6 +1147,7 @@ class UI:
     # Updates the drift point
     def setDriftPoint(self, *args):
         if(self.clickedDriftP1 or self.clickedDriftP2):
+            assert self.mousePosition is not None
             if(self.clickedDriftP1):
                 g.driftP1 = self.mousePosition
             elif(self.clickedDriftP2):
@@ -1152,11 +1182,13 @@ class UI:
     # First point int the Area of Interest clicked, drag started
     def dragBegin(self, *args):
         if(self.clickedAreaOfInterest):
+            assert self.mousePosition is not None
             g.areaOfInterestP1 = self.mousePosition
         
     # Mouse released after dragging Area of Interest
     def dragEnd(self, *args):
         if(self.clickedAreaOfInterest):
+            assert self.mousePosition is not None
             g.areaOfInterestP2 = self.mousePosition
             self.clickedAreaOfInterest = False
             self.window.get_window().set_cursor(Gdk.Cursor(Gdk.CursorType.LEFT_PTR))
@@ -1262,6 +1294,7 @@ class UI:
             
     # Runs the Alignment step
     def clickAlign(self, *args):
+        assert self.video is not None
         self.align = Align(self.video.frames[g.startFrame:g.endFrame+1])
         thread = Thread(target=self.align.run, args=())
         thread.start()
@@ -1276,6 +1309,7 @@ class UI:
     # Called when the Alignment is complete
     def finishedAlign(self):
         def update():
+            assert self.align is not None
             self.stack = Stack(self.align.tmats)
             self.tabs.next_page()
             self.enableUI()
@@ -1292,6 +1326,7 @@ class UI:
     # Sets the number of frames to use in the Stack
     def setLimit(self, *args):
         self.limitPercent.disconnect(self.limitPercentSignal)
+        assert self.stack is not None
         self.limit.set_upper(len(self.stack.tmats))
         g.limit = int(self.limit.get_value())
         self.limitPercent.set_value(round(g.limit/len(self.stack.tmats)*100))
@@ -1301,10 +1336,12 @@ class UI:
     # Sets the number of frames to use in the Stack
     def setLimitPercent(self, *args):
         limitPercent = self.limitPercent.get_value()/100
+        assert self.stack is not None
         self.limit.set_value(round(limitPercent*len(self.stack.tmats)))
             
     # Stack Button clicked
     def clickStack(self, *args):
+        assert self.stack is not None
         try:
             self.stack.checkMemory()
             thread = Thread(target=self.stack.run, args=())
@@ -1316,6 +1353,7 @@ class UI:
     # Called when the stack is complete
     def finishedStack(self):
         def update():
+            assert self.stack is not None
             self.process = Process(self.stack.stackedImage)
             self.tabs.next_page()
             self.enableUI()
@@ -1382,6 +1420,7 @@ class UI:
                               self.builder.get_object("blueAdjust") == args[0] or
                               self.builder.get_object("saturationAdjust") == args[0] or
                               self.builder.get_object("valueAdjust") == args[0])):
+            assert self.process is not None
             processAgain = self.process.processAgain
             processDeblur = self.process.processDeblurAgain
             processDering = self.process.processDeringAgain
@@ -1394,6 +1433,7 @@ class UI:
                                 self.builder.get_object("showAdaptive") == args[0] or
                                 self.builder.get_object("showDark") == args[0] or
                                 self.builder.get_object("showBright") == args[0])):
+            assert self.process is not None
             processAgain = self.process.processAgain
             processDeblur = self.process.processDeblurAgain
             processDering = True
@@ -1412,6 +1452,7 @@ class UI:
                                 self.builder.get_object("deconvolveLinearAngle") == args[0] or
                                 self.builder.get_object("deconvolveCustomFile") == args[0] or
                                 self.builder.get_object("deconvolveCustomAmount") == args[0])):
+            assert self.process is not None
             processAgain = self.process.processAgain
             processDeblur = True
             processDering = False
@@ -1426,6 +1467,7 @@ class UI:
             if(self.stack is not None):
                 self.process = Process(self.stack.stackedImage)
             else:
+                assert self.video is not None
                 self.process = Process(self.video.getFrame(index=0))
             # A thread still running is processing the replaced image, so the new one needs its own
             self.processThread = None

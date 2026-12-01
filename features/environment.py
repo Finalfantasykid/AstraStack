@@ -38,6 +38,7 @@ def before_feature(context: Context, feature: Feature) -> None:
             scenario.skip()
 
 def before_scenario(context: Context, scenario: Scenario) -> None:
+    assert sys.__stderr__ is not None
     faulthandler.dump_traceback_later(SCENARIO_TIMEOUT, exit=True, file=sys.__stderr__)
     g.TESTING = True
     g.ui = UI()

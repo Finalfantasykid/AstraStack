@@ -11,3 +11,12 @@ target-version = "py312"
 select = ["F"]
 # Tolerate star imports, like `from Globals import *`.
 ignore = ["F403", "F405"]
+
+[tool.ty.analysis]
+# GObject Introspection modules are generated at runtime.
+allowed-unresolved-imports = ["gi.repository.*"]
+
+[[tool.ty.overrides]]
+include = ["features/steps/**"]
+# behave replaces its step decorators (given, when, then) with callables at runtime.
+rules = {call-non-callable = "ignore"}

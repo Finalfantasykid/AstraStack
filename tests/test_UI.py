@@ -1,6 +1,5 @@
 """Tests for UI.py."""
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 import ddt
@@ -23,5 +22,5 @@ class TestRememberedPattern(unittest.TestCase):
         """A stored pattern name is read, and anything else is ignored."""
         preferences = mock.Mock(**{"get.return_value": stored})
 
-        assert UI.rememberedPattern(SimpleNamespace(preferences=preferences)) == expected
+        assert UI.rememberedPattern(mock.Mock(spec=UI, preferences=preferences)) == expected
         preferences.get.assert_called_once_with("lastMosaicPattern")
