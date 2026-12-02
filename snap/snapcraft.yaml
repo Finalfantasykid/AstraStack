@@ -40,6 +40,16 @@ parts:
         rm -fr features
         pip install --break-system-packages -r requirements.txt
         pip install --break-system-packages -r requirements_dev.txt
+        pip uninstall -y --break-system-packages opencv-python-headless
+        
+        git clone --recursive --branch $(grep opencv-python-headless requirements.txt | rev | cut -d. -f1 | rev) https://github.com/opencv/opencv-python.git
+        cd opencv-python
+        export ENABLE_HEADLESS=1
+        export CMAKE_ARGS="-DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DWITH_V4L=OFF"
+        pip wheel . --verbose
+        pip install --break-system-packages *.whl
+        cd ../
+        
         ./build.sh snap
         cp -r dist/AstraStack/* $SNAPCRAFT_PART_INSTALL
     build-packages:
@@ -48,6 +58,7 @@ parts:
       - python3-numpy
       - libgtk-3-dev
       - libcairo2
+      - libva-dev 
       - pkg-config
       - libgirepository1.0-dev
     
