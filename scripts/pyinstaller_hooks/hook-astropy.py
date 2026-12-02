@@ -11,7 +11,7 @@
 # ------------------------------------------------------------------
 
 from PyInstaller.utils.hooks import collect_data_files, \
-    copy_metadata, is_module_satisfies
+    copy_metadata, is_module_satisfies, collect_submodules
 
 # Astropy includes a number of non-Python files that need to be present
 # at runtime, so we include these explicitly here.
@@ -19,7 +19,7 @@ datas = collect_data_files('astropy')
 
 # In a number of places, astropy imports other sub-modules in a way that is not
 # always auto-discovered by pyinstaller, so we always include all submodules.
-hiddenimports = ['astropy.io']
+hiddenimports = collect_submodules('astropy.constants') + collect_submodules('astropy.io')
 
 # We now need to include the *_parsetab.py and *_lextab.py files for unit and
 # coordinate parsing, since these are loaded as files rather than imported as
