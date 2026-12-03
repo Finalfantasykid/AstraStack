@@ -41,14 +41,15 @@ parts:
         pip install --break-system-packages -r requirements.txt
         pip install --break-system-packages -r requirements_dev.txt
         pip uninstall -y --break-system-packages opencv-python-headless
-        
+
         rm -fr opencv-python
         git clone --recursive --branch $(grep opencv-python-headless requirements.txt | rev | cut -d. -f1 | rev) https://github.com/opencv/opencv-python.git
         cd opencv-python
         export ENABLE_HEADLESS=1
         export CMAKE_ARGS="-DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF -DWITH_V4L=OFF"
-        pip wheel . --verbose
-        pip install --break-system-packages *.whl
+        pip install --break-system-packages scikit-build==0.19.1
+        pip wheel . --verbose --no-build-isolation
+        pip install --break-system-packages opencv_python_headless*.whl
         cd ../
         
         ./build.sh snap

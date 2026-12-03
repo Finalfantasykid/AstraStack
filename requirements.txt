@@ -1,6 +1,6 @@
 natsort==8.4.0
 numpy==2.5.5
-opencv-python-headless==4.11.0.86
+opencv-python-headless==4.14.0.94
 astropy==8.0.3
 packaging
 psutil==7.2.2
