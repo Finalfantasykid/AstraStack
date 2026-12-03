@@ -53,6 +53,14 @@ CI runs `ruff`.  Run it locally using:
 ruff check .
 ```
 
+## Type Checking
+
+CI type checks the code with `ty`.  Run it locally using:
+
+```
+ty check
+```
+
 ## End-To-End Testing
 
 E2E testing leverages the `behave` framework to simulate Gtk actions in the UI.

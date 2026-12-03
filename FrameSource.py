@@ -56,9 +56,11 @@ class FrameSource(ABC):
         """
         if(len(path) == 0):
             raise ValueError("No file was chosen.")
-        for source in (CameraRawSource, ImageSequenceSource, VideoSource):
+        for source in (CameraRawSource, ImageSequenceSource):
             if(source.canOpen(path)):
                 return source(path)
+        if(isinstance(path, str) and VideoSource.canOpen(path)):
+            return VideoSource(path)
         raise ValueError("The chosen files can't be opened. Choose one video, or one or more images.")
 
     @staticmethod
@@ -209,15 +211,17 @@ class FrameSource(ABC):
         """
         pattern, algorithm = self.dropUnsupportedDemosaicChoices(pattern, algorithm)
         autoParams = self.autoDemosaicParams(rememberedPattern)
-        if(pattern is AUTO):
-            pattern = autoParams.pattern if autoParams else OFF
-        if(pattern is OFF):
+        if(pattern is not AUTO):
+            resolvedPattern = pattern
+        else:
+            resolvedPattern = autoParams.pattern if autoParams else OFF
+        if(resolvedPattern is OFF):
             # Disable demosaicing if the user has turned it off manually, or no pattern was automatically detected.
             self.demosaicParams = None
         else:
             # The default algorithm if the user picked a pattern Auto didn't find
             autoAlgorithm = autoParams.algorithm if autoParams else self.DEFAULT_DEMOSAIC_ALGORITHM
-            self.demosaicParams = DemosaicParams(pattern, autoAlgorithm if algorithm is AUTO else algorithm)
+            self.demosaicParams = DemosaicParams(resolvedPattern, autoAlgorithm if algorithm is AUTO else algorithm)
         return self.demosaicParams
 
     def getDemosaicParams(self, fastestDemosaic: bool) -> DemosaicParams | None:
@@ -521,7 +525,7 @@ class ImageSequenceSource(OpenCVDemosaicSource):
 
     @override
     def frameSize(self) -> tuple[int, int]:
-        height, width = self.readStored(0).shape[:2]
+        height, width = ImageSequenceSource._readImageFile(self.paths[0]).shape[:2]
         return (width, height)
 
 class CameraRawSource(FrameSource):
@@ -781,6 +785,7 @@ class VideoSource(OpenCVDemosaicSource):
         """
         if(self.timestamps is None):
             self.openContainer()
+            assert self.container is not None
             timestamps = set()
             keyframes = 0
             for packet in self.container.demux(self.stream):
@@ -838,6 +843,7 @@ class VideoSource(OpenCVDemosaicSource):
             return self.lastFrame
         targetPts = timestamps[index]
         if(self._shouldSeek(index)):
+            assert self.container is not None
             self.container.seek(targetPts, stream=self.stream, backward=True)
             self.decoder = self.container.decode(self.stream)
         return self._decodeForwardTo(index=index)
@@ -852,6 +858,7 @@ class VideoSource(OpenCVDemosaicSource):
             # There's no decoding state; this is most likely the first read.
             return True
         # Whether the frame is more than about half a keyframe interval ahead, where seeking is quicker.
+        assert self.keyframeInterval is not None
         isFarAhead = index - self.lastIndex > (self.keyframeInterval + 1)/2
         # Always seek if we need to rewind.
         return index < self.lastIndex or isFarAhead
@@ -867,6 +874,7 @@ class VideoSource(OpenCVDemosaicSource):
         self.lastFrame = None
         self.lastIndex = None
         targetPts = self.frameTimestamps()[index]
+        assert self.decoder is not None
         for videoFrame in self.decoder:
             if(videoFrame.pts is None or videoFrame.pts < targetPts):
                 continue
@@ -901,6 +909,7 @@ class VideoSource(OpenCVDemosaicSource):
     @override
     def frameSize(self) -> tuple[int, int]:
         self.openContainer()
+        assert self.stream is not None
         codec = self.stream.codec_context
         return (codec.width, codec.height)
 

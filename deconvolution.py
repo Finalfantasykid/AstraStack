@@ -1,6 +1,11 @@
+from typing import TYPE_CHECKING
 from lazy import lazy
-cv2 = lazy("cv2")
-np = lazy("numpy")
+if TYPE_CHECKING:
+    import cv2
+    import numpy as np
+else:
+    cv2 = lazy("cv2")
+    np = lazy("numpy")
 import math
 
 # Deconvolution adapted from https://github.com/opencv/opencv/blob/master/samples/python/deconvolution.py
@@ -90,15 +95,15 @@ def blur_edge(img, r, d):
     img_blur = cv2.GaussianBlur(img_pad, (2*r+1, 2*r+1), -1)[r:-r,r:-r]
     y, x = np.indices((h, w))
     dist = np.dstack([x, w-x-1, y, h-y-1]).min(-1)
-    w = np.minimum(np.float32(dist)/(d), 1.0)
+    w = np.minimum(dist.astype(np.float32)/(d), 1.0)
     return img*w + img_blur*(1-w)
 
 # Returns a circular psf
 def defocus_kernel(d, sz=100):
     kern = np.zeros((sz*2, sz*2), np.float32)
-    cv2.circle(kern, (sz, sz), d, 255, -1, cv2.LINE_AA)
+    cv2.circle(kern, (sz, sz), d, (255,), -1, cv2.LINE_AA)
     kern = cv2.resize(kern, (sz, sz), interpolation=cv2.INTER_LINEAR)
-    kern = np.float32(kern) / 255.0
+    kern = kern.astype(np.float32) / 255.0
     return kern
     
 # Returns a gaussian/moffat/lorentzian psf
@@ -126,7 +131,7 @@ def motion_kernel(angle, d, sz=100):
     angle = np.deg2rad(angle)
     kern = np.ones((1, d), np.float32)
     c, s = np.cos(angle), np.sin(angle)
-    A = np.float32([[c, -s, 0], [s, c, 0]])
+    A = np.array([[c, -s, 0], [s, c, 0]], dtype=np.float32)
     sz2 = sz // 2
     A[:,2] = (sz2, sz2) - np.dot(A[:,:2], ((d-1)*0.5, 0))
     kern = cv2.warpAffine(kern, A, (sz, sz), flags=cv2.INTER_LINEAR)

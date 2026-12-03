@@ -35,6 +35,13 @@ from tests.inputs import (
 )
 
 
+def readStoredFrame(source: OpenCVDemosaicSource, index: int) -> np.ndarray:
+    """Reads a frame as stored, failing the test if the source has no readable frame at index."""
+    frame = source.readStored(index)
+    assert frame is not None, index
+    return frame
+
+
 @ddt.ddt
 class TestImageSequenceSource(unittest.TestCase):
     """ImageSequenceSource."""
@@ -59,7 +66,7 @@ class TestImageSequenceSource(unittest.TestCase):
         source = ImageSequenceSource(PNG8_SEQUENCE)
 
         for index in [2, 0, 3, 1, 1, 2]:
-            assert np.array_equal(source.readStored(index), cv2.imread(PNG8_SEQUENCE[index], cv2.IMREAD_UNCHANGED))
+            assert np.array_equal(readStoredFrame(source, index), cv2.imread(PNG8_SEQUENCE[index], cv2.IMREAD_UNCHANGED))
 
     @ddt.data(
         # An 8-bit PNG reads as 8 bits.
@@ -78,6 +85,7 @@ class TestImageSequenceSource(unittest.TestCase):
 
         frame = source.readFrame(0)
 
+        assert frame is not None
         assert frame.dtype == dtype
         assert frame.ndim == 3 and frame.shape[2] == 3
         assert source.frameSize() == (frame.shape[1], frame.shape[0])
@@ -89,12 +97,12 @@ class TestImageSequenceSource(unittest.TestCase):
     def test_pickles(self) -> None:
         """A source survives a pickle round trip and reads the same frames."""
         source = ImageSequenceSource(PNG8_SEQUENCE)
-        before = source.readStored(1)
+        before = readStoredFrame(source, 1)
 
         source = pickle.loads(pickle.dumps(source))
 
         assert source.paths == PNG8_SEQUENCE
-        assert np.array_equal(source.readStored(1), before)
+        assert np.array_equal(readStoredFrame(source, 1), before)
 
 
 @ddt.ddt
@@ -113,7 +121,7 @@ class TestVideoSource(unittest.TestCase):
         """
         source = VideoSource(path)
         try:
-            return [source.readStored(index) for index in range(source.frameCount())]
+            return [readStoredFrame(source, index) for index in range(source.frameCount())]
         finally:
             source.close()
 
@@ -141,10 +149,10 @@ class TestVideoSource(unittest.TestCase):
     def test_readStored_in_any_order(self) -> None:
         """Frames are read in any order and repeatedly."""
         source = VideoSource(MP4_YUV8)
-        sequential = [source.readStored(index) for index in range(source.frameCount())]
+        sequential = [readStoredFrame(source, index) for index in range(source.frameCount())]
 
         for index in [0, 1, 2, 40, 3, 59, 0, 40, 40, 2, 3]:
-            assert np.array_equal(source.readStored(index), sequential[index]), index
+            assert np.array_equal(readStoredFrame(source, index), sequential[index]), index
 
     def test_readStored_past_end(self) -> None:
         """There is no frame past the end of the video, whether read in order or by seeking."""
@@ -158,7 +166,7 @@ class TestVideoSource(unittest.TestCase):
     def test_pickles_without_container(self) -> None:
         """An open source pickles as its path and timestamps, and the copy reads the same frames in any order."""
         source = VideoSource(MP4_YUV8)
-        sequential = [source.readStored(index) for index in range(source.frameCount())]
+        sequential = [readStoredFrame(source, index) for index in range(source.frameCount())]
         timestamps = source.timestamps
 
         source = pickle.loads(pickle.dumps(source))
@@ -167,7 +175,7 @@ class TestVideoSource(unittest.TestCase):
         assert source.timestamps == timestamps
         assert source.container is None
         for index in [2, 0, 5, 5, 3, 1, 4]:
-            assert np.array_equal(source.readStored(index), sequential[index])
+            assert np.array_equal(readStoredFrame(source, index), sequential[index])
 
     @ddt.data(
         # The first read is frame 1.
@@ -186,7 +194,7 @@ class TestVideoSource(unittest.TestCase):
         source = pickle.loads(pickle.dumps(source))
 
         for index in order:
-            assert np.array_equal(source.readStored(index), expectedFrames[index]), index
+            assert np.array_equal(readStoredFrame(source, index), expectedFrames[index]), index
 
     def test_frameCount_skips_dropped_frames(self) -> None:
         """Frames missing from the container aren't counted, whatever its header says."""
@@ -374,7 +382,7 @@ class TestStaticMethods(unittest.TestCase):
         {"dtype": np.uint16},
     )
     @ddt.unpack
-    def test_convertDepth_float32_is_0_1_scale(self, dtype: type) -> None:
+    def test_convertDepth_float32_is_0_1_scale(self, dtype: type[np.integer]) -> None:
         """A frame converts to float32 on a 0-1 scale, using the full range of its bit depth."""
         maxVal = np.iinfo(dtype).max
         image = np.array([[0, maxVal//3, maxVal]], dtype=dtype)
@@ -490,6 +498,7 @@ class TestDemosaicChoices(unittest.TestCase):
             rememberedPattern=remembered,
         )
 
+        assert demosaicParams is not None
         assert demosaicParams.pattern == expectedPattern
 
     @mock.patch("cv2.cvtColor", wraps=cv2.cvtColor)

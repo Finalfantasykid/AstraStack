@@ -1,7 +1,14 @@
+from __future__ import annotations
+from typing import TYPE_CHECKING
 from lazy import lazy
-cv2 = lazy("cv2")
-np = lazy("numpy")
-pystackreg = lazy("pystackreg")
+if TYPE_CHECKING:
+    import cv2
+    import numpy as np
+    import pystackreg
+else:
+    cv2 = lazy("cv2")
+    np = lazy("numpy")
+    pystackreg = lazy("pystackreg")
 import math
 import copy
 from concurrent.futures.process import BrokenProcessPool
@@ -17,15 +24,20 @@ class Stack:
     SORT_QUALITY = 1
     SORT_BOTH = 2
 
+    # These are None until they are generated.
+    stackedImage: np.ndarray
+    refBG: np.ndarray
+
     def __init__(self, tmats):
         self.tmats = np.array(tmats, dtype=object)
         self.sortTmats()
-        self.stackedImage = None
-        self.refBG = None
+        self.stackedImage = None  # ty: ignore[invalid-assignment]
+        self.refBG = None  # ty: ignore[invalid-assignment]
         self.generateRefBG()
         
     # Checks to see if there will be enough memory to process the image
     def checkMemory(self):
+        assert g.ui.reference is not None
         height, width = g.ui.reference.shape[:2]
         if(not g.ui.checkMemory(w=width*g.drizzleFactor,h=height*g.drizzleFactor)):
             raise MemoryError()
@@ -33,7 +45,7 @@ class Stack:
     def run(self):
         progress = ProgressBar()
         
-        self.stackedImage = None
+        self.stackedImage = None  # ty: ignore[invalid-assignment]
         i = 0
 
         # Limit frames
@@ -51,6 +63,7 @@ class Stack:
             
         gCopy = cloneGlobals()
         futures = []
+        assert g.ui.align is not None
         try:
             for i in range(0, g.nThreads):
                 nFrames = math.ceil(g.limit/g.nThreads)
@@ -127,6 +140,7 @@ def blendAverage(frames: list[np.ndarray],
                  maxY: int,
                  progress: ProgressCounter,
                  gCopy: Object) -> np.ndarray | None:
+    assert gCopy.source is not None
     video = Video(gCopy.source)
     stackedImage = None
     for c, (frame, M, diff, sharp) in enumerate(frames):

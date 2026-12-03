@@ -1,6 +1,11 @@
+from typing import TYPE_CHECKING
 from lazy import lazy
-cv2 = lazy("cv2")
-np = lazy("numpy")
+if TYPE_CHECKING:
+    import cv2
+    import numpy as np
+else:
+    cv2 = lazy("cv2")
+    np = lazy("numpy")
 import math
 from concurrent.futures.process import BrokenProcessPool
 from Globals import *

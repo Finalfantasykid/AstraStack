@@ -1,8 +1,14 @@
 import sys
+from typing import TYPE_CHECKING
 from lazy import lazy
-cv2 = lazy("cv2")
-np = lazy("numpy")
-pystackreg = lazy("pystackreg")
+if TYPE_CHECKING:
+    import cv2
+    import numpy as np
+    import pystackreg
+else:
+    cv2 = lazy("cv2")
+    np = lazy("numpy")
+    pystackreg = lazy("pystackreg")
 import math
 from concurrent.futures.process import BrokenProcessPool
 from Globals import *
@@ -29,6 +35,7 @@ class Align:
         self.minY = 0
         self.maxX = 0
         self.maxY = 0
+        assert g.ui.reference is not None
         self.height, self.width = g.ui.reference.shape[:2]
         
     def run(self) -> None:
@@ -77,6 +84,7 @@ class Align:
         try:
             progress.setMessage("Aligning Frames")
             # Load Reference
+            assert g.ui.video is not None
             ref = g.ui.video.getFrame(g.ui.video.frames[int(g.reference)], fastestDemosaic=True)
             ref = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY)
             refOrig = ref
@@ -92,8 +100,8 @@ class Align:
             # Center of Mass
             if(g.driftType == Align.DRIFT_GRAVITY):
                 (cx, cy) = centerOfMass(ref)
-                C = np.float32([[1, 0, int(self.width/2) - int(cx)], 
-                                [0, 1, int(self.height/2) - int(cy)]])
+                C = np.array([[1, 0, int(self.width/2) - int(cx)],
+                                [0, 1, int(self.height/2) - int(cy)]], dtype=np.float32)
 
                 ref = cv2.warpAffine(ref, C, (self.width, self.height), flags=cv2.INTER_NEAREST)
                 refOrig = cv2.warpAffine(refOrig, C, (self.width, self.height), flags=cv2.INTER_NEAREST)
@@ -107,8 +115,8 @@ class Align:
                         if((i > videoIndex and i <= int(g.reference) - g.startFrame) or
                            (i > int(g.reference) - g.startFrame and i <= videoIndex)):
                             C = C.dot(M)
-                    C = np.float32([[1, 0, C[0][2]], 
-                                    [0, 1, C[1][2]]])
+                    C = np.array([[1, 0, C[0][2]],
+                                    [0, 1, C[1][2]]], dtype=np.float32)
                     if(int(g.reference) - g.startFrame > videoIndex):
                         C[0][2] = -C[0][2]
                         C[1][2] = -C[1][2]
@@ -152,8 +160,8 @@ class Align:
         self.tmats[:,3] = g.ui.video.sharps[g.startFrame:g.endFrame+1]
         self.tmats = self.tmats[self.tmats[:,2]!=False]
         
-        diffs = np.float64(self.tmats[:,2])
-        sharps = np.float64(self.tmats[:,3])
+        diffs = self.tmats[:,2].astype(np.float64)
+        sharps = self.tmats[:,3].astype(np.float64)
         
         if(len(self.tmats) > 1):
             self.tmats[:,2] = cv2.normalize(diffs, diffs, 0, 1, cv2.NORM_MINMAX)
@@ -163,6 +171,7 @@ class Align:
         g.ui.finishedAlign()
         
     # returns a list of the delta values for the drift points
+    @staticmethod
     def calcDriftDeltas(dx, dy, i, totalFrames):
         fdx = dx*i/totalFrames
         fdy = dy*i/totalFrames
@@ -181,6 +190,7 @@ class Align:
         return (fdx, fdy, fdx1, fdy1)
         
     # Returns the Area of Interest coordinates after being drifted
+    @staticmethod
     def calcAreaOfInterestCoords(aoi1, aoi2, fdx1, fdy1):
         aoic1 = (int(max(0, aoi1[0] - fdx1)), int(max(0, aoi1[1] - fdy1)))
         aoic2 = (int(max(0, aoi2[0] - fdx1)), int(max(0, aoi2[1] - fdy1)))
@@ -191,6 +201,7 @@ class Align:
         return (aoi1, aoi2)
     
     # Returns new min/max X/Y shifts
+    @staticmethod
     def calcMinMax(M, minX, maxX, minY, maxY):
         if(M[0][2] < 0):
             minX = min(minX, M[0][2])
@@ -225,6 +236,7 @@ def align(frames: list[int],
     i = startFrame
     tmats = []
     minX = minY = maxX = maxY = 0
+    assert gCopy.source is not None
     video = Video(gCopy.source)
     
     # Calculate specific scaleFactor for width since it is likely *slightly* different than the height
@@ -251,15 +263,15 @@ def align(frames: list[int],
             # Center of Mass
             if(gCopy.driftType == Align.DRIFT_GRAVITY):
                 (cx, cy) = centerOfMass(mov)
-                C = np.float32([[1, 0, int(w1/2) - int(cx)], 
-                                [0, 1, int(h1/2) - int(cy)]])
+                C = np.array([[1, 0, int(w1/2) - int(cx)],
+                                [0, 1, int(h1/2) - int(cy)]], dtype=np.float32)
                 mov = cv2.warpAffine(mov, C, (w1, h1), flags=cv2.INTER_NEAREST)
                 
             # Frame Deltas
             if(gCopy.driftType == Align.DRIFT_DELTA):
                 C = deltas[c + startFrame]
-                C = np.float32([[1, 0, int(C[0][2])], 
-                                [0, 1, int(C[1][2])]])
+                C = np.array([[1, 0, int(C[0][2])],
+                                [0, 1, int(C[1][2])]], dtype=np.float32)
                 mov = cv2.warpAffine(mov, C, (w1, h1), flags=cv2.INTER_NEAREST)
             
             # Area of Interest

@@ -1,7 +1,13 @@
+from typing import TYPE_CHECKING
 from lazy import lazy
-cv2 = lazy("cv2")
-np = lazy("numpy")
-pywt = lazy("pywt")
+if TYPE_CHECKING:
+    import cv2
+    import numpy as np
+    import pywt
+else:
+    cv2 = lazy("cv2")
+    np = lazy("numpy")
+    pywt = lazy("pywt")
 import copy
 from concurrent.futures import wait
 from time import sleep
@@ -29,6 +35,7 @@ class Process:
     
     # This is a crude estimate on how much memory will be used by the sharpening
     # Width * Height * 3Channels * 4bytes * 4coefficients * 5layers * 2(worst case from copying every coefficients layer)
+    @staticmethod
     def estimateMemoryUsage(width, height):
         return width*height*3*4*4*Process.LEVEL*2
 
@@ -99,7 +106,7 @@ class Process:
             (H, V, S) = cv2.split(gauss)
             V = cv2.GaussianBlur(V, (0,0), 2)
             low = V.min()
-            self.stackedImage -= low
+            self.stackedImage = self.stackedImage - low
             self.stackedImage = np.clip(self.stackedImage, 0, 1)
         if(g.stretchFunction == Process.STRETCH_SQRT):
             self.stackedImage = np.ma.sqrt(self.stackedImage)
@@ -118,7 +125,8 @@ class Process:
             # TODO: Stop doing black level normalizations that accidentally shift colors.
             # Either adjust black level somewhere else in the pipeline, or use an
             # alternative black level algorithm that preserves R:G:B ratios.
-            self.stackedImage = cv2.normalize(self.stackedImage, None, alpha=0, beta=1, norm_type=cv2.NORM_MINMAX)
+            # OpenCV's stubs don't allow dst=None, which makes it return a new image.
+            self.stackedImage = cv2.normalize(self.stackedImage, None, alpha=0, beta=1, norm_type=cv2.NORM_MINMAX)  # ty: ignore[no-matching-overload]
 
         (R, G, B) = cv2.split(self.stackedImage)
 
@@ -284,7 +292,7 @@ def calculateChannelCoefficients(C, channel, num, lock):
 
     C = cv2.copyMakeBorder(C, 0, (2**Process.LEVEL - hR), 0, (2**Process.LEVEL - wR), cv2.BORDER_REFLECT)
     
-    C =  np.float32(C)
+    C =  C.astype(np.float32)
 
     # Compute coefficients
     g.coeffs = list(pywt.swt2(C, 'haar', level=Process.LEVEL, trim_approx=True))
